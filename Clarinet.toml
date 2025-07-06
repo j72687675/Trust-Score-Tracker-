@@ -9,6 +9,11 @@ requirements = []
 path = 'contracts/trust-score-tracker.clar'
 clarity_version = 3
 epoch = 3.1
+
+[contracts.trust-escrow]
+path = 'contracts/trust-escrow.clar'
+clarity_version = 3
+epoch = 3.1
 [repl.analysis]
 passes = ['check_checker']
 
