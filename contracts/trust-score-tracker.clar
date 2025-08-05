@@ -30,9 +30,21 @@
 
 (define-map moderators principal bool)
 
+(define-map score-history uint {
+    user: principal,
+    old-score: uint,
+    new-score: uint,
+    change-reason: (string-ascii 30),
+    triggered-by: principal,
+    timestamp: uint
+})
+
+(define-map user-history-count principal uint)
+
 (define-data-var total-users uint u0)
 (define-data-var total-interactions uint u0)
 (define-data-var contract-balance uint u0)
+(define-data-var next-history-id uint u1)
 
 (define-public (register-user)
     (let ((user tx-sender))
@@ -46,6 +58,7 @@
             is-verified: false,
             created-at: stacks-block-height
         })
+        (record-score-change user u0 INITIAL_SCORE "REGISTRATION" user)
         (var-set total-users (+ (var-get total-users) u1))
         (ok true)
     )
@@ -99,6 +112,7 @@
                 negative-reviews: new-negative
             }))
             
+            (record-score-change reviewee current-score new-score "REVIEW" reviewer)
             (var-set total-interactions (+ (var-get total-interactions) u1))
             (ok new-score)
         )
@@ -152,6 +166,7 @@
                     positive-reviews: (if is-positive (- (get positive-reviews reviewee-data) u1) (get positive-reviews reviewee-data)),
                     negative-reviews: (if (not is-positive) (- (get negative-reviews reviewee-data) u1) (get negative-reviews reviewee-data))
                 }))
+                (record-score-change reviewee current-score reverted-score "DISPUTE_REVERSAL" moderator)
                 (map-delete user-interactions interaction-key)
                 (ok true)
             )
@@ -222,119 +237,64 @@
     (default-to false (map-get? moderators user))
 )
 
-;; (define-read-only (calculate-reputation-tier (user principal))
-;;     (match (map-get? users user)
-;;         user-data
-;;             (let ((score (get trust-score user-data)))
-;;                 (ok (if (>= score u900) "EXCELLENT"
-;;                     (if (>= score u750) "VERY_GOOD"
-;;                     (if (>= score u600) "GOOD"
-;;                     (if (>= score u400) "FAIR"
-;;                     (if (>= score u200) "POOR"
-;;                     "VERY_POOR"))))))
-;;         ERR_USER_NOT_FOUND
-;;     )
-;; )
-
-
-(define-constant ERR_NOT_AUTHORIZED (err u200))
-(define-constant ERR_ESCROW_NOT_FOUND (err u201))
-(define-constant ERR_ESCROW_ALREADY_RELEASED (err u202))
-(define-constant ERR_INSUFFICIENT_TRUST (err u203))
-(define-constant ERR_INVALID_AMOUNT (err u204))
-(define-constant ERR_ESCROW_EXPIRED (err u205))
-
-(define-constant TRUST_THRESHOLD u600)
-(define-constant BLOCKS_PER_DAY u144)
-
-(define-map escrows uint {
-    payer: principal,
-    payee: principal,
-    amount: uint,
-    required-trust-score: uint,
-    expiry-block: uint,
-    is-released: bool,
-    created-at: uint
-})
-
-(define-data-var next-escrow-id uint u1)
-
-(define-public (create-escrow (payee principal) (amount uint) (required-trust-score uint) (duration-days uint))
-    (let ((escrow-id (var-get next-escrow-id))
-          (expiry-block (+ stacks-block-height (* duration-days BLOCKS_PER_DAY))))
-        (asserts! (> amount u0) ERR_INVALID_AMOUNT)
-        (asserts! (>= required-trust-score TRUST_THRESHOLD) ERR_INSUFFICIENT_TRUST)
-        (try! (stx-transfer? amount tx-sender (as-contract tx-sender)))
-        (map-set escrows escrow-id {
-            payer: tx-sender,
-            payee: payee,
-            amount: amount,
-            required-trust-score: required-trust-score,
-            expiry-block: expiry-block,
-            is-released: false,
-            created-at: stacks-block-height
+(define-private (record-score-change (user principal) (old-score uint) (new-score uint) (reason (string-ascii 30)) (triggered-by principal))
+    (let ((history-id (var-get next-history-id))
+          (current-count (default-to u0 (map-get? user-history-count user))))
+        (map-set score-history history-id {
+            user: user,
+            old-score: old-score,
+            new-score: new-score,
+            change-reason: reason,
+            triggered-by: triggered-by,
+            timestamp: stacks-block-height
         })
-        (var-set next-escrow-id (+ escrow-id u1))
-        (ok escrow-id)
+        (map-set user-history-count user (+ current-count u1))
+        (var-set next-history-id (+ history-id u1))
+        history-id
     )
 )
 
-(define-public (release-escrow (escrow-id uint))
-    (let ((escrow-data (unwrap! (map-get? escrows escrow-id) ERR_ESCROW_NOT_FOUND)))
-        (asserts! (not (get is-released escrow-data)) ERR_ESCROW_ALREADY_RELEASED)
-        (asserts! (< stacks-block-height (get expiry-block escrow-data)) ERR_ESCROW_EXPIRED)
-        (asserts! (or (is-eq tx-sender (get payer escrow-data)) (is-eq tx-sender (get payee escrow-data))) ERR_NOT_AUTHORIZED)
-        (let ((payee-trust-score (unwrap! (contract-call? .trust-score-tracker get-trust-score (get payee escrow-data)) ERR_INSUFFICIENT_TRUST)))
-            (asserts! (>= payee-trust-score (get required-trust-score escrow-data)) ERR_INSUFFICIENT_TRUST)
-            (try! (as-contract (stx-transfer? (get amount escrow-data) tx-sender (get payee escrow-data))))
-            (map-set escrows escrow-id (merge escrow-data {is-released: true}))
-            (ok (get amount escrow-data))
+(define-read-only (get-user-history (user principal) (limit uint) (offset uint))
+    (let ((total-count (default-to u0 (map-get? user-history-count user)))
+          (start-id (if (>= offset total-count) u0 (- total-count offset)))
+          (end-id (if (>= start-id limit) (- start-id limit) u0)))
+        (ok {
+            total-entries: total-count,
+            entries: (fold check-history-entry 
+                          (list u1 u2 u3 u4 u5 u6 u7 u8 u9 u10) 
+                          {user: user, start: start-id, end: end-id, results: (list)})
+        })
+    )
+)
+
+(define-read-only (get-score-change (history-id uint))
+    (map-get? score-history history-id)
+)
+
+(define-read-only (get-user-score-trend (user principal))
+    (let ((history-count (default-to u0 (map-get? user-history-count user)))
+          (user-data (map-get? users user))
+          (current-score (match user-data
+                           some-data (get trust-score some-data)
+                           INITIAL_SCORE)))
+        (ok {
+            current-score: current-score,
+            total-changes: history-count,
+            has-history: (> history-count u0)
+        })
+    )
+)
+
+(define-private (check-history-entry (index uint) (context {user: principal, start: uint, end: uint, results: (list 10 (optional {user: principal, old-score: uint, new-score: uint, change-reason: (string-ascii 30), triggered-by: principal, timestamp: uint}))}))
+    (let ((history-id (- (get start context) index))
+          (entry (if (and (> history-id (get end context)) (<= history-id (get start context)))
+                    (map-get? score-history history-id)
+                    none)))
+        (if (and (is-some entry) (is-eq (get user (unwrap-panic entry)) (get user context)))
+            (merge context {results: (unwrap-panic (as-max-len? (append (get results context) entry) u10))})
+            context
         )
     )
 )
 
-(define-public (refund-escrow (escrow-id uint))
-    (let ((escrow-data (unwrap! (map-get? escrows escrow-id) ERR_ESCROW_NOT_FOUND)))
-        (asserts! (not (get is-released escrow-data)) ERR_ESCROW_ALREADY_RELEASED)
-        (asserts! (>= stacks-block-height (get expiry-block escrow-data)) ERR_ESCROW_EXPIRED)
-        (asserts! (is-eq tx-sender (get payer escrow-data)) ERR_NOT_AUTHORIZED)
-        (try! (as-contract (stx-transfer? (get amount escrow-data) tx-sender (get payer escrow-data))))
-        (map-set escrows escrow-id (merge escrow-data {is-released: true}))
-        (ok (get amount escrow-data))
-    )
-)
 
-(define-read-only (get-escrow (escrow-id uint))
-    (map-get? escrows escrow-id)
-)
-
-(define-read-only (get-escrow-status (escrow-id uint))
-    (match (map-get? escrows escrow-id)
-        escrow-data (ok {
-            is-released: (get is-released escrow-data),
-            is-expired: (>= stacks-block-height (get expiry-block escrow-data)),
-            blocks-remaining: (if (>= stacks-block-height (get expiry-block escrow-data)) 
-                                u0 
-                                (- (get expiry-block escrow-data) stacks-block-height))
-        })
-        ERR_ESCROW_NOT_FOUND
-    )
-)
-
-(define-read-only (check-release-eligibility (escrow-id uint))
-    (match (map-get? escrows escrow-id)
-        escrow-data
-            (let ((payee-trust-result (contract-call? .trust-score-tracker get-trust-score (get payee escrow-data))))
-                (match payee-trust-result
-                    trust-score (ok {
-                        meets-trust-requirement: (>= trust-score (get required-trust-score escrow-data)),
-                        current-trust-score: trust-score,
-                        required-trust-score: (get required-trust-score escrow-data),
-                        is-expired: (>= stacks-block-height (get expiry-block escrow-data))
-                    })
-                    error-value (err error-value)
-                )
-            )
-        ERR_ESCROW_NOT_FOUND
-    )
-)
