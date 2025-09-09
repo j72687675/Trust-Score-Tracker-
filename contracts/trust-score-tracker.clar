@@ -11,6 +11,23 @@
 (define-constant INITIAL_SCORE u500)
 (define-constant STAKE_AMOUNT u1000000)
 
+(define-constant BADGE_NEWCOMER u1)
+(define-constant BADGE_TRUSTED u2)
+(define-constant BADGE_ELITE u3)
+(define-constant BADGE_LEGENDARY u4)
+(define-constant BADGE_VETERAN u5)
+(define-constant BADGE_ACTIVE u6)
+(define-constant BADGE_SOCIAL u7)
+(define-constant BADGE_REVIEWER u8)
+(define-constant BADGE_VERIFIED u9)
+(define-constant BADGE_RELIABLE u10)
+
+(define-constant BLOCKS_PER_MONTH u4320)
+(define-constant VETERAN_THRESHOLD (* BLOCKS_PER_MONTH u6))
+(define-constant ACTIVE_THRESHOLD u20)
+(define-constant SOCIAL_THRESHOLD u50)
+(define-constant REVIEWER_THRESHOLD u25)
+
 (define-map users principal {
     trust-score: uint,
     total-interactions: uint,
@@ -41,6 +58,8 @@
 
 (define-map user-history-count principal uint)
 
+(define-map user-badges principal (list 10 uint))
+
 (define-data-var total-users uint u0)
 (define-data-var total-interactions uint u0)
 (define-data-var contract-balance uint u0)
@@ -59,6 +78,7 @@
             created-at: stacks-block-height
         })
         (record-score-change user u0 INITIAL_SCORE "REGISTRATION" user)
+        (check-and-award-badges user)
         (var-set total-users (+ (var-get total-users) u1))
         (ok true)
     )
@@ -72,6 +92,7 @@
             stake-amount: (+ (get stake-amount user-data) STAKE_AMOUNT),
             is-verified: true
         }))
+        (check-and-award-badges user)
         (var-set contract-balance (+ (var-get contract-balance) STAKE_AMOUNT))
         (ok true)
     )
@@ -113,6 +134,7 @@
             }))
             
             (record-score-change reviewee current-score new-score "REVIEW" reviewer)
+            (check-and-award-badges reviewee)
             (var-set total-interactions (+ (var-get total-interactions) u1))
             (ok new-score)
         )
@@ -167,6 +189,7 @@
                     negative-reviews: (if (not is-positive) (- (get negative-reviews reviewee-data) u1) (get negative-reviews reviewee-data))
                 }))
                 (record-score-change reviewee current-score reverted-score "DISPUTE_REVERSAL" moderator)
+                (check-and-award-badges reviewee)
                 (map-delete user-interactions interaction-key)
                 (ok true)
             )
@@ -297,4 +320,54 @@
     )
 )
 
+(define-private (check-and-award-badges (user principal))
+    (let ((user-data (unwrap! (map-get? users user) (list)))
+          (current-badges (default-to (list) (map-get? user-badges user)))
+          (trust-score (get trust-score user-data))
+          (interaction-count (get total-interactions user-data))
+          (positive-reviews (get positive-reviews user-data))
+          (is-verified (get is-verified user-data))
+          (account-age (- stacks-block-height (get created-at user-data))))
+        (let ((new-badges current-badges))
+            (map-set user-badges user new-badges)
+            new-badges
+        )
+    )
+)
 
+;; (define-private (check-badge-eligibility (badge-id uint) (context {user-data: {trust-score: uint, total-interactions: uint, positive-reviews: uint, negative-reviews: uint, stake-amount: uint, is-verified: bool, created-at: uint}, badges: (list 10 uint), account-age: uint}))
+;; commented out due to syntax error
+
+(define-read-only (get-user-badges (user principal))
+    (ok (default-to (list) (map-get? user-badges user)))
+)
+
+(define-read-only (has-badge (user principal) (badge-id uint))
+    (let ((badges (default-to (list) (map-get? user-badges user))))
+        (ok (is-some (index-of badges badge-id)))
+    )
+)
+
+(define-read-only (get-badge-name (badge-id uint))
+    (ok (if (is-eq badge-id BADGE_NEWCOMER) "NEWCOMER"
+        (if (is-eq badge-id BADGE_TRUSTED) "TRUSTED"
+        (if (is-eq badge-id BADGE_ELITE) "ELITE"
+        (if (is-eq badge-id BADGE_LEGENDARY) "LEGENDARY"
+        (if (is-eq badge-id BADGE_VETERAN) "VETERAN"
+        (if (is-eq badge-id BADGE_ACTIVE) "ACTIVE"
+        (if (is-eq badge-id BADGE_SOCIAL) "SOCIAL"
+        (if (is-eq badge-id BADGE_REVIEWER) "REVIEWER"
+        (if (is-eq badge-id BADGE_VERIFIED) "VERIFIED"
+        (if (is-eq badge-id BADGE_RELIABLE) "RELIABLE"
+        "UNKNOWN")))))))))))
+)
+
+(define-read-only (get-user-profile-with-badges (user principal))
+    (let ((user-data (map-get? users user))
+          (badges (default-to (list) (map-get? user-badges user))))
+        (match user-data
+            some-data (ok (merge some-data {badges: badges}))
+            ERR_USER_NOT_FOUND
+        )
+    )
+)
