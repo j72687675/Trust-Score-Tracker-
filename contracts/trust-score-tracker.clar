@@ -28,6 +28,10 @@
 (define-constant SOCIAL_THRESHOLD u50)
 (define-constant REVIEWER_THRESHOLD u25)
 
+(define-constant DECAY_RATE u1)
+(define-constant DECAY_INTERVAL u1440)
+(define-constant MAX_DECAY_AMOUNT u300)
+
 (define-map users principal {
     trust-score: uint,
     total-interactions: uint,
@@ -35,7 +39,8 @@
     negative-reviews: uint,
     stake-amount: uint,
     is-verified: bool,
-    created-at: uint
+    created-at: uint,
+    last-activity: uint
 })
 
 (define-map user-interactions {reviewer: principal, reviewee: principal} {
@@ -75,7 +80,8 @@
             negative-reviews: u0,
             stake-amount: u0,
             is-verified: false,
-            created-at: stacks-block-height
+            created-at: stacks-block-height,
+            last-activity: stacks-block-height
         })
         (record-score-change user u0 INITIAL_SCORE "REGISTRATION" user)
         (check-and-award-badges user)
@@ -90,7 +96,8 @@
         (try! (stx-transfer? STAKE_AMOUNT user (as-contract tx-sender)))
         (map-set users user (merge user-data {
             stake-amount: (+ (get stake-amount user-data) STAKE_AMOUNT),
-            is-verified: true
+            is-verified: true,
+            last-activity: stacks-block-height
         }))
         (check-and-award-badges user)
         (var-set contract-balance (+ (var-get contract-balance) STAKE_AMOUNT))
@@ -130,9 +137,11 @@
                 trust-score: new-score,
                 total-interactions: new-total-interactions,
                 positive-reviews: new-positive,
-                negative-reviews: new-negative
+                negative-reviews: new-negative,
+                last-activity: stacks-block-height
             }))
             
+            (update-activity reviewer)
             (record-score-change reviewee current-score new-score "REVIEW" reviewer)
             (check-and-award-badges reviewee)
             (var-set total-interactions (+ (var-get total-interactions) u1))
@@ -149,6 +158,7 @@
         (asserts! (get is-verified disputer-data) ERR_NOT_AUTHORIZED)
         (asserts! (not (get is-disputed interaction-data)) ERR_ALREADY_EXISTS)
         
+        (update-activity disputer)
         (map-set user-interactions interaction-key (merge interaction-data {
             is-disputed: true
         }))
@@ -337,6 +347,61 @@
 
 ;; (define-private (check-badge-eligibility (badge-id uint) (context {user-data: {trust-score: uint, total-interactions: uint, positive-reviews: uint, negative-reviews: uint, stake-amount: uint, is-verified: bool, created-at: uint}, badges: (list 10 uint), account-age: uint}))
 ;; commented out due to syntax error
+
+(define-private (calculate-decay (last-activity uint) (current-score uint))
+    (let ((blocks-inactive (- stacks-block-height last-activity))
+          (decay-periods (/ blocks-inactive DECAY_INTERVAL))
+          (decay-amount (* decay-periods DECAY_RATE)))
+        (if (<= decay-amount MAX_DECAY_AMOUNT)
+            (if (>= current-score decay-amount)
+                (- current-score decay-amount)
+                MIN_SCORE)
+            (if (>= current-score MAX_DECAY_AMOUNT)
+                (- current-score MAX_DECAY_AMOUNT)
+                MIN_SCORE)
+        )
+    )
+)
+
+(define-read-only (get-effective-score (user principal))
+    (match (map-get? users user)
+        user-data 
+            (ok (calculate-decay (get last-activity user-data) (get trust-score user-data)))
+        ERR_USER_NOT_FOUND
+    )
+)
+
+(define-read-only (get-decay-info (user principal))
+    (match (map-get? users user)
+        user-data
+            (let ((blocks-inactive (- stacks-block-height (get last-activity user-data)))
+                  (decay-periods (/ blocks-inactive DECAY_INTERVAL))
+                  (decay-amount (let ((raw-decay (* decay-periods DECAY_RATE)))
+                                  (if (<= raw-decay MAX_DECAY_AMOUNT) raw-decay MAX_DECAY_AMOUNT)))
+                  (base-score (get trust-score user-data))
+                  (effective-score (calculate-decay (get last-activity user-data) base-score)))
+                (ok {
+                    base-score: base-score,
+                    effective-score: effective-score,
+                    decay-amount: decay-amount,
+                    blocks-inactive: blocks-inactive,
+                    last-activity: (get last-activity user-data)
+                })
+            )
+        ERR_USER_NOT_FOUND
+    )
+)
+
+(define-private (update-activity (user principal))
+    (match (map-get? users user)
+        user-data
+            (begin
+                (map-set users user (merge user-data {last-activity: stacks-block-height}))
+                true
+            )
+        false
+    )
+)
 
 (define-read-only (get-user-badges (user principal))
     (ok (default-to (list) (map-get? user-badges user)))
