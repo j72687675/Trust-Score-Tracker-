@@ -69,6 +69,7 @@
 (define-data-var total-interactions uint u0)
 (define-data-var contract-balance uint u0)
 (define-data-var next-history-id uint u1)
+(define-data-var is-paused bool false)
 
 (define-public (register-user)
     (let ((user tx-sender))
@@ -93,6 +94,7 @@
 (define-public (stake-tokens)
     (let ((user tx-sender)
           (user-data (unwrap! (map-get? users user) ERR_USER_NOT_FOUND)))
+        (asserts! (not (var-get is-paused)) ERR_NOT_AUTHORIZED)
         (try! (stx-transfer? STAKE_AMOUNT user (as-contract tx-sender)))
         (map-set users user (merge user-data {
             stake-amount: (+ (get stake-amount user-data) STAKE_AMOUNT),
@@ -109,6 +111,7 @@
     (let ((reviewer tx-sender)
           (reviewer-data (unwrap! (map-get? users reviewer) ERR_USER_NOT_FOUND))
           (reviewee-data (unwrap! (map-get? users reviewee) ERR_USER_NOT_FOUND)))
+        (asserts! (not (var-get is-paused)) ERR_NOT_AUTHORIZED)
         (asserts! (and (>= score MIN_SCORE) (<= score MAX_SCORE)) ERR_INVALID_SCORE)
         (asserts! (not (is-eq reviewer reviewee)) ERR_NOT_AUTHORIZED)
         
@@ -217,6 +220,7 @@
     (let ((user tx-sender)
           (user-data (unwrap! (map-get? users user) ERR_USER_NOT_FOUND))
           (stake-amount (get stake-amount user-data)))
+        (asserts! (not (var-get is-paused)) ERR_NOT_AUTHORIZED)
         (asserts! (> stake-amount u0) ERR_INSUFFICIENT_BALANCE)
         (asserts! (>= (get trust-score user-data) u700) ERR_NOT_AUTHORIZED)
         
@@ -268,6 +272,26 @@
 
 (define-read-only (is-moderator (user principal))
     (default-to false (map-get? moderators user))
+)
+
+(define-public (pause-contract)
+    (begin
+        (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_NOT_AUTHORIZED)
+        (var-set is-paused true)
+        (ok true)
+    )
+)
+
+(define-public (resume-contract)
+    (begin
+        (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_NOT_AUTHORIZED)
+        (var-set is-paused false)
+        (ok true)
+    )
+)
+
+(define-read-only (get-paused)
+    (ok (var-get is-paused))
 )
 
 (define-private (record-score-change (user principal) (old-score uint) (new-score uint) (reason (string-ascii 30)) (triggered-by principal))
